@@ -1,0 +1,96 @@
+# image: build a container image, scan it, and only then (optionally) publish it.
+# Nothing reaches the registry unless both Grype and Trivy pass on the exact image
+# that gets pushed. The output is a digest reference (name@sha256:...), which is
+# what a deploy should use: a tag can move, a digest cannot.
+name: image
+
+on:
+  workflow_call:
+    inputs:
+      context:
+        description: Docker build context (directory with the Dockerfile)
+        type: string
+        required: true
+      name:
+        description: Image name; the image becomes ghcr.io/<owner>/<repo>/<name>
+        type: string
+        required: true
+      build-args:
+        description: Build arguments, one KEY=value per line
+        type: string
+        default: ""
+      push:
+        description: Push to GHCR after the scans pass
+        type: boolean
+        default: false
+    outputs:
+      image:
+        description: Pushed image as <name>@sha256:<digest> (empty when not pushed)
+        value: ${{ jobs.build.outputs.image }}
+      digest:
+        description: The sha256:<digest> of the pushed image (empty when not pushed)
+        value: ${{ jobs.build.outputs.digest }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - name: Check out the repo to build
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - run: .golden-path/scripts/install-tools.sh
+      - name: Build
+        id: build
+        env:
+          CONTEXT: ${{ inputs.context }}
+          NAME: ${{ inputs.name }}
+          BUILD_ARGS: ${{ inputs.build-args }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          tag="ghcr.io/${REPO,,}/$NAME:$SHA"
+          args=()
+          while IFS= read -r line; do
+            if [ -n "$line" ]; then args+=(--build-arg "$line"); fi
+          done <<< "$BUILD_ARGS"
+          docker buildx build --platform linux/amd64 --load "${args[@]}" -t "$tag" "$CONTEXT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Scan the image (Grype, then Trivy)
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: .golden-path/scripts/scan-image.sh "$TAG"
+      - name: Push to GHCR
+        id: push
+        if: inputs.push
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "$TAG"
+          docker logout ghcr.io
+          ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$TAG")"
+          if ! [[ "$ref" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "unexpected digest reference: $ref" >&2
+            exit 1
+          fi
+          echo "image=$ref" >> "$GITHUB_OUTPUT"
+          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          echo "pushed $ref"

@@ -1,0 +1,116 @@
+# self-test: this repo runs its own golden path on every PR and on main.
+#   - unit: the scripts' tests, and actionlint over every workflow.
+#   - node-checks, security, image: the reusable workflows, called on the demo site.
+#   - verify-local: the demo image run in the job, checked by verify and smoke;
+#     then verify must fail for a commit that is not deployed.
+#   - must-fail-scans: the scanners must fail on a planted vulnerable lockfile and a
+#     planted fake token. A scanner that finds nothing is not proof of a clean repo.
+name: self-test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: self-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - run: npm test
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  node-checks:
+    uses: ./.github/workflows/node-checks.yml
+    with:
+      working-directory: demo
+
+  security:
+    uses: ./.github/workflows/security.yml
+
+  image:
+    uses: ./.github/workflows/image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      context: demo
+      name: demo
+      build-args: COMMIT=${{ github.sha }}
+      push: false
+
+  verify-local:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Build and run the demo image
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          docker build --platform linux/amd64 --build-arg "COMMIT=$SHA" -t demo:test demo
+          docker run -d --rm -p 8080:8080 --name demo demo:test
+      - name: verify passes for the commit that is running
+        env:
+          SHA: ${{ github.sha }}
+        run: node scripts/verify.mjs --url http://localhost:8080/version.json --commit "$SHA" --interval-seconds 1 --timeout-seconds 60
+      - run: node scripts/smoke.mjs --url http://localhost:8080/
+      - name: verify must fail for a commit that is not running
+        id: wrong-commit
+        continue-on-error: true
+        run: node scripts/verify.mjs --url http://localhost:8080/version.json --commit 0000000 --interval-seconds 1 --timeout-seconds 20
+      - name: Expect verify to have failed
+        if: steps.wrong-commit.outcome != 'failure'
+        run: |
+          echo "verify passed for a commit that is not deployed" >&2
+          exit 1
+
+  must-fail-scans:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/install-tools.sh
+      - name: Make the planted fixtures
+        run: |
+          fixtures/make-vulnerable-lockfile.sh "$RUNNER_TEMP/vulnerable"
+          fixtures/make-secret-repo.sh "$RUNNER_TEMP/secret"
+      - name: Trivy must fail on the vulnerable lockfile
+        id: vulnerable
+        continue-on-error: true
+        run: scripts/scan-fs.sh "$RUNNER_TEMP/vulnerable"
+      - name: Expect Trivy to have failed
+        if: steps.vulnerable.outcome != 'failure'
+        run: |
+          echo "Trivy passed a lockfile with a known critical advisory" >&2
+          exit 1
+      - name: Gitleaks must fail on the planted token
+        id: secret
+        continue-on-error: true
+        run: scripts/scan-secrets.sh "$RUNNER_TEMP/secret"
+      - name: Expect Gitleaks to have failed
+        if: steps.secret.outcome != 'failure'
+        run: |
+          echo "Gitleaks passed a repo with a planted token" >&2
+          exit 1

@@ -1,0 +1,58 @@
+# security: scan the caller's repo before anything is built from it.
+#   - Trivy: vulnerable dependencies, secrets and misconfigurations in the files.
+#     Fails only on findings that have a fix, at or above `severity`.
+#   - Gitleaks: secrets anywhere in the commits this change adds (the whole history
+#     on a first push or a manual run). Findings are redacted in the log.
+# The scan scripts and pinned tool versions come from this workflow's own repo and
+# commit, so a caller always runs the scanner setup that matches the tag it pinned.
+name: security
+
+on:
+  workflow_call:
+    inputs:
+      severity:
+        description: Trivy severities that fail the scan
+        type: string
+        default: HIGH,CRITICAL
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the repo to scan
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - run: .golden-path/scripts/install-tools.sh
+      - name: Scan files (Trivy)
+        env:
+          SEVERITY: ${{ inputs.severity }}
+          TRIVY_SKIP_DIRS: .golden-path
+        run: .golden-path/scripts/scan-fs.sh . "$SEVERITY"
+      - name: Scan git history for secrets (Gitleaks)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          range=""
+          case "$EVENT" in
+            pull_request) range="$PR_BASE..$PR_HEAD" ;;
+            push) if [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then range="$BEFORE..$SHA"; fi ;;
+          esac
+          echo "scanning ${range:-the whole history}"
+          .golden-path/scripts/scan-secrets.sh . "$range"

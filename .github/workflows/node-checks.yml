@@ -1,0 +1,41 @@
+# node-checks: the first gate on the golden path for a Node project.
+# Installs from the lockfile, then runs whichever of lint, typecheck, test and build
+# the project defines. A missing script is skipped; a failing one fails the job.
+name: node-checks
+
+on:
+  workflow_call:
+    inputs:
+      working-directory:
+        description: Directory holding package.json and package-lock.json
+        type: string
+        default: "."
+      node-version:
+        description: Node.js version to use
+        type: string
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint --if-present
+      - run: npm run typecheck --if-present
+      - run: npm test --if-present
+      - run: npm run build --if-present

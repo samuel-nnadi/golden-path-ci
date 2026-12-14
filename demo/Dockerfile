@@ -1,4 +1,4 @@
-# Demo site image: build with Node, serve the static files from unprivileged nginx on port 8080.
+# Demo site image: build with Node, serve the static files from nginx as a non-root user on port 8080.
 # Base images are pinned by digest; Dependabot proposes updates.
 FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS build
 WORKDIR /app
@@ -10,7 +10,15 @@ RUN npm run build
 ARG COMMIT=unknown
 RUN printf '{"commit":"%s"}\n' "$COMMIT" > dist/version.json
 
-FROM nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+# Serve from plain Alpine with Alpine's own nginx package. apk upgrade pulls in every
+# security fix released since the pinned base was built, so the image scan only
+# fails on problems that have no fix yet.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 LABEL org.opencontainers.image.source=https://github.com/samuel-nnadi/golden-path-ci
+RUN apk upgrade --no-cache && apk add --no-cache nginx
+COPY nginx.conf /etc/nginx/nginx.conf
 COPY --from=build /app/dist/ /usr/share/nginx/html/
+# Run as the nginx user the package creates, never root.
+USER nginx
 EXPOSE 8080
+CMD ["nginx", "-e", "/dev/stderr", "-g", "daemon off;"]
