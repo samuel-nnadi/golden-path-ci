@@ -1,0 +1,12 @@
+{
+  "name": "golden-path-ci",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reusable GitHub Actions workflows for a golden path: checks, security scans, image builds and verified deploys.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "lint:workflows": "docker run --rm -v \"$PWD:/repo\" -w /repo rhysd/actionlint:1.7.12 -color"
+  }
+}
