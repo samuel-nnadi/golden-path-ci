@@ -43,7 +43,7 @@ jobs:
   deploy:
     if: github.event_name != 'pull_request'
     needs: [checks, security, image]
-    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.0.0
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.1.0
     concurrency:
       group: golden-path-pages
       cancel-in-progress: false
