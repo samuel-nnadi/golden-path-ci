@@ -2,6 +2,10 @@
 # Nothing reaches the registry unless both Grype and Trivy pass on the exact image
 # that gets pushed. The output is a digest reference (name@sha256:...), which is
 # what a deploy should use: a tag can move, a digest cannot.
+# A pushed image also gets a signed build provenance attestation (who built it, from
+# which commit and branch), which deploy-pages checks before anything goes live.
+# The caller must grant contents: read, packages: write, id-token: write and
+# attestations: write.
 name: image
 
 on:
@@ -34,6 +38,8 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write
+  attestations: write
 
 jobs:
   build:
@@ -91,6 +97,15 @@ jobs:
             echo "unexpected digest reference: $ref" >&2
             exit 1
           fi
-          echo "image=$ref" >> "$GITHUB_OUTPUT"
-          echo "digest=${ref#*@}" >> "$GITHUB_OUTPUT"
+          {
+            echo "image=$ref"
+            echo "digest=${ref#*@}"
+            echo "name=${ref%@*}"
+          } >> "$GITHUB_OUTPUT"
           echo "pushed $ref"
+      - name: Attest where the image came from
+        if: inputs.push
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.push.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}

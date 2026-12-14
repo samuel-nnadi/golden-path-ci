@@ -1,0 +1,314 @@
+# deploy-pages: put a scanned image's static files on GitHub Pages, then prove it.
+#
+#   guard     deploy only from the default branch, only an image pinned by digest, and
+#             only one whose signed provenance says image.yml built it from this
+#             commit on the default branch.
+#   deploy    copy the site out of the image, publish it, then check the live URL:
+#             verify (version.json reports this commit N reads in a row) and smoke
+#             (the page and its own scripts and styles load with the right types).
+#             When both pass, record a "verified" GitHub deployment for this image.
+#   rollback  when the live checks fail, redeploy the newest verified image whose
+#             provenance checks out, and check that one. A rollback is still a
+#             failed deploy, so the run goes red unless fail-on-rollback is false
+#             (the rollback drill sets that).
+#   report    the result output: deployed, rolled-back or failed.
+#
+# The caller must grant pages: write, id-token: write, deployments: write,
+# packages: read and attestations: read, and run on the default branch. Give the
+# caller a concurrency group so two deploys never overlap.
+name: deploy-pages
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image to deploy, pinned by digest (name@sha256:...), as image.yml outputs it
+        type: string
+        required: true
+      commit:
+        description: Full commit SHA the image was built from (image.yml's github.sha); version.json must report it
+        type: string
+        required: true
+      url:
+        description: The site root, e.g. https://<owner>.github.io/<repo>
+        type: string
+        required: true
+      consecutive:
+        description: Reads in a row that must report the commit
+        type: number
+        default: 3
+      timeout-minutes:
+        description: How long verify waits for the commit to show up
+        type: number
+        default: 10
+      fail-on-rollback:
+        description: Fail the run when it rolled back (set false only for a rollback drill)
+        type: boolean
+        default: true
+    outputs:
+      result:
+        description: deployed, rolled-back or failed
+        value: ${{ jobs.report.outputs.result }}
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+      attestations: read
+    steps:
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Default branch and digest only
+        env:
+          IMAGE: ${{ inputs.image }}
+          REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: node .golden-path/scripts/guard.mjs --image "$IMAGE" --ref "$REF" --default-branch "$DEFAULT_BRANCH"
+      - name: Built by image.yml from this commit on the default branch
+        env:
+          IMAGE: ${{ inputs.image }}
+          COMMIT: ${{ inputs.commit }}
+          REPO: ${{ github.repository }}
+          SIGNER_REPO: ${{ job.workflow_repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: .golden-path/scripts/verify-provenance.sh "$IMAGE" "$COMMIT"
+
+  deploy:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      deployments: write
+      packages: read
+    outputs:
+      healthy: ${{ steps.health.outputs.healthy }}
+    steps:
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Copy the site out of the image
+        env:
+          IMAGE: ${{ inputs.image }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: .golden-path/scripts/extract-site.sh "$IMAGE" site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+          name: site-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish to Pages
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: site-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify the live site reports this commit
+        id: verify
+        continue-on-error: true
+        env:
+          URL: ${{ inputs.url }}
+          COMMIT: ${{ inputs.commit }}
+          CONSECUTIVE: ${{ inputs.consecutive }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        run: >-
+          node .golden-path/scripts/verify.mjs --url "${URL%/}/version.json" --commit "$COMMIT"
+          --consecutive "$CONSECUTIVE" --timeout-seconds "$((TIMEOUT_MINUTES * 60))"
+      - name: Smoke-test the live page and its assets
+        id: smoke
+        continue-on-error: true
+        env:
+          URL: ${{ inputs.url }}
+        run: node .golden-path/scripts/smoke.mjs --url "${URL%/}/"
+      - name: Decide whether the deploy is healthy
+        id: health
+        env:
+          VERIFY: ${{ steps.verify.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
+        run: |
+          if [ "$VERIFY" = success ] && [ "$SMOKE" = success ]; then
+            echo "healthy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::deploy is not healthy (verify: $VERIFY, smoke: $SMOKE); rolling back"
+            echo "healthy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record a verified deployment
+        if: steps.health.outputs.healthy == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          IMAGE: ${{ inputs.image }}
+          COMMIT: ${{ inputs.commit }}
+          URL: ${{ inputs.url }}
+        run: |
+          id="$(jq -n --arg ref "$COMMIT" --arg image "$IMAGE" \
+            '{ref: $ref, environment: "verified", payload: {image: $image}, auto_merge: false, required_contexts: [], description: "verified by deploy-pages"}' \
+            | gh api "repos/$REPO/deployments" --input - --jq .id)"
+          jq -n --arg url "$URL" '{state: "success", environment_url: $url}' \
+            | gh api "repos/$REPO/deployments/$id/statuses" --input - >/dev/null
+          echo "recorded verified deployment $id: $IMAGE at $COMMIT"
+
+  rollback:
+    needs: deploy
+    # Only when the new site went live and failed its checks. Not failure(): that would
+    # also fire when guard refused the deploy, and roll back a site nobody replaced.
+    if: needs.deploy.outputs.healthy == 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      deployments: write
+      packages: read
+      attestations: read
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Find the newest verified deploy
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          SIGNER_REPO: ${{ job.workflow_repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # A deployment record is only a claim, and anyone whose workflow can write
+        # deployments can make one. The filters below (made by Actions, a commit on the
+        # default branch, an image under this repo's own GHCR path) narrow the list; the
+        # signed provenance check is what decides. A record that fails it is skipped.
+        run: |
+          gh api "repos/$REPO/deployments?environment=verified&per_page=30" \
+            --jq '[.[] | select(.creator.login == "github-actions[bot]")
+                   | {id, ref, payload: (.payload | if type == "string" then (fromjson? // {}) else . end)}]' > deployments.json
+          jq -c '.[]' deployments.json | while IFS= read -r d; do
+            id="$(jq -r .id <<< "$d")"
+            ref="$(jq -r .ref <<< "$d")"
+            statuses="$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '[.[].state]')"
+            on_default=false
+            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+              cmp="$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$ref" --jq .status 2>/dev/null || true)"
+              if [ "$cmp" = behind ] || [ "$cmp" = identical ]; then on_default=true; fi
+            fi
+            jq -c --argjson s "$statuses" --argjson b "$on_default" '. + {statuses: $s, on_default_branch: $b}' <<< "$d"
+          done | jq -s . > records.json
+          prefix="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "$REPO")/"
+          node .golden-path/scripts/last-verified.mjs --all --image-prefix "$prefix" < records.json > candidates.json
+          while IFS= read -r c; do
+            image="$(jq -r .image <<< "$c")"
+            commit="$(jq -r .commit <<< "$c")"
+            if .golden-path/scripts/verify-provenance.sh "$image" "$commit"; then
+              echo "image=$image" >> "$GITHUB_OUTPUT"
+              echo "commit=$commit" >> "$GITHUB_OUTPUT"
+              echo "rolling back to $image at $commit"
+              exit 0
+            fi
+            echo "::warning::skipping verified-deploy record for $image: its provenance does not check out"
+          done < <(jq -c '.[]' candidates.json)
+          echo "::error::no verified deploy with valid provenance to roll back to"
+          exit 1
+      - name: Copy the site out of the verified image
+        env:
+          IMAGE: ${{ steps.target.outputs.image }}
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: .golden-path/scripts/extract-site.sh "$IMAGE" site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+          name: rollback-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish the verified site to Pages
+        id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        with:
+          artifact_name: rollback-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify the rolled-back site
+        id: verify
+        continue-on-error: true
+        env:
+          URL: ${{ inputs.url }}
+          COMMIT: ${{ steps.target.outputs.commit }}
+          CONSECUTIVE: ${{ inputs.consecutive }}
+          TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
+        run: >-
+          node .golden-path/scripts/verify.mjs --url "${URL%/}/version.json" --commit "$COMMIT"
+          --consecutive "$CONSECUTIVE" --timeout-seconds "$((TIMEOUT_MINUTES * 60))"
+      - name: Report the rollback
+        id: result
+        if: always()
+        env:
+          VERIFY: ${{ steps.verify.outcome }}
+          FAIL_ON_ROLLBACK: ${{ inputs.fail-on-rollback }}
+        run: |
+          if [ "$VERIFY" = success ]; then
+            echo "result=rolled-back" >> "$GITHUB_OUTPUT"
+            echo "::warning::the deploy failed its checks and the previous verified site is back"
+            if [ "$FAIL_ON_ROLLBACK" = true ]; then exit 1; fi
+          else
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            echo "::error::the deploy failed its checks and the rollback did not verify (rollback verify: ${VERIFY:-not run})"
+            exit 1
+          fi
+
+  report:
+    needs: [guard, deploy, rollback]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      result: ${{ steps.result.outputs.result }}
+    steps:
+      - name: Work out the result
+        id: result
+        env:
+          HEALTHY: ${{ needs.deploy.outputs.healthy }}
+          ROLLBACK: ${{ needs.rollback.outputs.result }}
+        run: |
+          if [ "$HEALTHY" = true ]; then result=deployed
+          elif [ -n "$ROLLBACK" ]; then result="$ROLLBACK"
+          else result=failed
+          fi
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+          echo "deploy-pages result: $result"
