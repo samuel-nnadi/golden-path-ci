@@ -3,7 +3,11 @@
 
 /** @param {string[]} messages full commit messages (subject + body) */
 export function bumpFor(messages) {
-  const subjects = messages.map((m) => m.split("\n")[0]);
+  // A squash merge lists the PR's commits in its body as "* subject" lines; count them too.
+  const subjects = messages.flatMap((m) => {
+    const [first, ...rest] = m.split("\n");
+    return [first, ...rest.filter((l) => l.startsWith("* ")).map((l) => l.slice(2))];
+  });
   const breaking =
     subjects.some((s) => /^\w+(\([^)]*\))?!:/.test(s)) || messages.some((m) => /^BREAKING CHANGE:/m.test(m));
   if (breaking) return "major";

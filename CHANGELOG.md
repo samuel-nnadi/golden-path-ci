@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-14
+
+### Fixed
+
+- `deploy-pages.yml`: rollback can reach past the newest verified deploy. GitHub marks older deployments inactive when a newer one succeeds; a record whose success was only followed by `inactive` now still counts.
+- `deploy-pages.yml`, `rollback-drill.yml`: scheduled runs carry no repository in their event, so the default branch is read from the API when the event lacks it. Before, the monthly drill would have been refused.
+- `smoke`: every request carries a throwaway query, so a fresh deploy is never judged by the previous build's page from the CDN cache.
+- `release`: a `feat!:` or `feat:` commit listed in a squash-merge body now counts toward the version bump, not only the PR title.
+
 ### Added
 
 - `demo.yml`: the demo site's own pipeline, calling the reusable workflows by tag the way another repo would, and deploying to GitHub Pages from main.

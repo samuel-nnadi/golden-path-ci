@@ -28,9 +28,18 @@ function assetRefs(html) {
 
 const typeOk = { script: (t) => /javascript|ecmascript/.test(t), stylesheet: (t) => t.startsWith("text/css") };
 
+// The CDN in front of Pages caches the bare URL for minutes, so every request gets a
+// throwaway query (the same trick verify uses); static hosts ignore it.
+let nonce = 0;
+function fresh(url) {
+  const u = new URL(url);
+  u.searchParams.set("t", `${Date.now()}-${nonce++}`);
+  return u;
+}
+
 async function get(url, fetchImpl) {
   try {
-    const res = await fetchImpl(url, { headers: { "cache-control": "no-cache" } });
+    const res = await fetchImpl(fresh(url), { headers: { "cache-control": "no-cache" } });
     return { status: res.status, type: (res.headers.get("content-type") ?? "").toLowerCase(), text: await res.text() };
   } catch (err) {
     return { status: 0, type: "", text: "", error: err.message };

@@ -52,3 +52,17 @@ test("fails when the page itself is not 200", async () => {
   const result = await run(site({ "/golden-path-ci/": { status: 500, type: "text/html", body: "err" } }));
   assert.equal(result.ok, false);
 });
+
+// Pages sits behind a CDN that caches the bare URL for minutes; a fresh deploy must not
+// be judged by the previous build's cached page.
+test("every request carries a cache-busting query", async () => {
+  const seen = [];
+  const respond = site();
+  const result = await run((n, req) => {
+    seen.push(req.url);
+    return respond(n, req);
+  });
+  assert.equal(result.ok, true);
+  assert.ok(seen.length >= 3, `saw ${seen.length} requests`);
+  for (const u of seen) assert.match(u, /[?&]t=\d+/, `${u} has no cache-busting query`);
+});

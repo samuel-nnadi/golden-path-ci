@@ -28,3 +28,10 @@ test("parseChangelog lists version headings in file order", () =>
   assert.deepEqual(parseChangelog(LOG).versions, ["1.1.0", "1.0.0"]));
 test("releaseNotes returns only that section", () =>
   assert.equal(releaseNotes(LOG, "1.1.0"), "### Added\n- thing two"));
+
+// A squash merge keeps the PR title as the subject and lists the PR's commits in the body
+// as "* subject" lines; their markers must still count.
+test("a feat! commit listed in a squash body gives major", () =>
+  assert.equal(bumpFor(["fix: tidy inputs (#3)\n\n* feat!: drop the url input\n\n* fix: typo"]), "major"));
+test("a feat commit listed in a squash body gives minor", () =>
+  assert.equal(bumpFor(["docs: notes (#4)\n\n* feat(deploy): add timeout input\n\n* docs: notes"]), "minor"));
