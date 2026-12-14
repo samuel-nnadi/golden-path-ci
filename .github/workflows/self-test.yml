@@ -3,6 +3,8 @@
 #   - node-checks, security, image: the reusable workflows, called on the demo site.
 #   - verify-local: the demo image run in the job, checked by verify and smoke;
 #     then verify must fail for a commit that is not deployed.
+#   - changelog (PRs only): a version heading the PR adds must be the version its
+#     commits call for; release.yml publishes it after merge.
 #   - must-fail-scans: the scanners must fail on a planted vulnerable lockfile and a
 #     planted fake token. A scanner that finds nothing is not proof of a clean repo.
 name: self-test
@@ -33,6 +35,23 @@ jobs:
       - run: npm test
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
+
+  changelog:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: The changelog matches the commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/release.mjs check --base "$BASE"
 
   node-checks:
     uses: ./.github/workflows/node-checks.yml

@@ -1,0 +1,59 @@
+# release: when a merge to the default branch adds a version heading to CHANGELOG.md,
+# publish that version as a GitHub release, with the changelog section as its notes,
+# and move the major tag (v1, v2, ...) to it so callers pinned to @v1 get it.
+# The self-test changelog job has already checked that the heading is the version the
+# commits call for, so this job only publishes; it never decides a version.
+# Callers grant contents: write.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repo with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check out the golden-path scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .golden-path
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Publish the pending version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          v="$(node .golden-path/scripts/release.mjs pending)"
+          if [ -z "$v" ]; then
+            echo "nothing to release: the top changelog version is already tagged"
+            exit 0
+          fi
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::unexpected version from the changelog: $v"
+            exit 1
+          fi
+          node .golden-path/scripts/release.mjs notes "$v" > notes.md
+          gh release create "v$v" --target "$SHA" --title "v$v" --notes-file notes.md
+          major="v${v%%.*}"
+          git tag -f "$major" "$SHA"
+          git push -f origin "refs/tags/$major"
+          echo "released v$v and moved $major to $SHA"
