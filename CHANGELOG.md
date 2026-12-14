@@ -5,6 +5,7 @@
 ### Added
 
 - `demo.yml`: the demo site's own pipeline, calling the reusable workflows by tag the way another repo would, and deploying to GitHub Pages from main.
+- A README that records the five decisions behind the line, with links to the files and runs that show each one.
 - `rollback-drill.yml`: a monthly drill that deploys a build reporting the wrong commit and passes only when it is caught and rolled back.
 
 ## [1.0.0] - 2026-12-14
