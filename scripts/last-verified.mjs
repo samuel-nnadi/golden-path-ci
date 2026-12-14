@@ -4,7 +4,9 @@
 // with its statuses newest first (the order the GitHub API returns both in).
 // Returns the newest record that is safe to redeploy, as { image, commit }, or null.
 // A record is only data someone wrote, so each one must also have:
-//   - a latest status of success,
+//   - a success status, with nothing newer than it but inactive (GitHub marks every
+//     older deployment inactive when a newer one succeeds, so a good older record
+//     reads [inactive, success]; a later failure or error disqualifies it),
 //   - an image pinned by digest under this repo's own registry path (imagePrefix),
 //   - a commit on the default branch.
 // verifiedCandidates returns every such record, newest first, so the caller can try the
@@ -16,6 +18,11 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { DIGEST_REF } from "./guard.mjs";
 
+function stillVerified(statuses = []) {
+  const i = statuses.indexOf("success");
+  return i !== -1 && statuses.slice(0, i).every((s) => s === "inactive");
+}
+
 export function verifiedCandidates(deployments, { imagePrefix } = {}) {
   if (!imagePrefix || !imagePrefix.endsWith("/")) {
     throw new Error("imagePrefix is required and must end with /");
@@ -24,7 +31,7 @@ export function verifiedCandidates(deployments, { imagePrefix } = {}) {
   for (const d of deployments) {
     const image = d?.payload?.image ?? "";
     if (
-      d?.statuses?.[0] === "success" &&
+      stillVerified(d?.statuses) &&
       d?.on_default_branch === true &&
       image.startsWith(imagePrefix) &&
       DIGEST_REF.test(image)

@@ -91,3 +91,18 @@ test("CLI --all prints every candidate and exits 1 when there is none", () => {
   assert.equal(none.status, 1);
   assert.match(none.stderr, /no verified deploy to roll back to/);
 });
+
+// A new success status marks every older deployment in the environment inactive, so an
+// older good record reads [inactive, success]. It is still a rollback target.
+test("a success later marked inactive by a newer deploy is still a candidate", () => {
+  const deployments = [
+    dep("ccc", "c", ["success"]),
+    dep("bbb", "b", ["inactive", "success"]),
+    dep("ddd", "d", ["inactive"]),
+    dep("eee", "e", ["inactive", "failure", "success"]),
+  ];
+  assert.deepEqual(verifiedCandidates(deployments, OPTS), [
+    { image: img("c"), commit: "ccc" },
+    { image: img("b"), commit: "bbb" },
+  ]);
+});
