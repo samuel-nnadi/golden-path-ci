@@ -1,6 +1,6 @@
 # Demo site image: build with Node, serve the static files from nginx as a non-root user on port 8080.
 # Base images are pinned by digest; Dependabot proposes updates.
-FROM node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4 AS build
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
