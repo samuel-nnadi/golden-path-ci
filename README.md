@@ -37,13 +37,13 @@ jobs:
     with: { context: ., name: web, build-args: "COMMIT=${{ github.sha }}", push: true }
   deploy:
     needs: [checks, security, image]
-    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.0.0
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.1.0
     concurrency: { group: pages, cancel-in-progress: false }
     permissions: { contents: read, pages: write, id-token: write, deployments: write, packages: read, attestations: read }
     with: { image: "${{ needs.image.outputs.image }}", commit: "${{ github.sha }}", url: "https://<owner>.github.io/<repo>" }
 ```
 
-**Versioning:** checks and scans follow the moving `v1` tag, so fixes reach every app without a change on its side. Deploys pin a reviewed release (`v1.0.0`), so the step that touches production changes only when someone moves the pin. Releases and their notes come from [`CHANGELOG.md`](CHANGELOG.md).
+**Versioning:** checks and scans follow the moving `v1` tag, so fixes reach every app without a change on its side. Deploys pin a reviewed release (`v1.1.0`), so the step that touches production changes only when someone moves the pin. Releases and their notes come from [`CHANGELOG.md`](CHANGELOG.md).
 
 ## See it run
 

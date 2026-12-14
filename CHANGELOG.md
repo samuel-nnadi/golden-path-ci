@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `demo.yml` and `rollback-drill.yml` deploy with `deploy-pages.yml@v1.1.0`, so the demo and the drill use the 1.1.0 rollback and smoke fixes.
+- `demo.yml`, `rollback-drill.yml` and the README example deploy with `deploy-pages.yml@v1.1.0`, and the README example does the same, so the demo, the drill and new callers get the 1.1.0 fixes.
 
 ## [1.1.0] - 2026-12-14
 
