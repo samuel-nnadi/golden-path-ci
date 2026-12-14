@@ -1,0 +1,60 @@
+# demo: the golden path as a caller would use it, on this repo's demo site.
+# Pull requests run the checks, the scans and an image build that is never pushed.
+# A push to main also pushes the image (with its provenance attestation) and deploys
+# it to GitHub Pages, where it is verified, smoke-tested, and rolled back on failure.
+# The reusable workflows are called by tag, the way another repo would call them.
+name: demo
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/node-checks.yml@v1
+    permissions:
+      contents: read
+    with:
+      working-directory: demo
+
+  security:
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/security.yml@v1
+    permissions:
+      contents: read
+
+  image:
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/image.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      context: demo
+      name: demo
+      build-args: COMMIT=${{ github.sha }}
+      push: ${{ github.event_name != 'pull_request' }}
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    needs: [checks, security, image]
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.0.0
+    concurrency:
+      group: golden-path-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      deployments: write
+      packages: read
+      attestations: read
+    with:
+      image: ${{ needs.image.outputs.image }}
+      commit: ${{ github.sha }}
+      url: https://samuel-nnadi.github.io/golden-path-ci

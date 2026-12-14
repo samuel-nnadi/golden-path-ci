@@ -1,0 +1,106 @@
+# rollback-drill: prove once a month that a bad deploy is caught and rolled back.
+# It builds the demo with version.json naming the wrong commit and deploys it. Verify
+# must fail, and deploy-pages must put the newest verified site back. The drill passes
+# only when the result is rolled-back.
+name: rollback-drill
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 3 * *"
+
+permissions:
+  contents: read
+
+jobs:
+  precheck:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: There is a verified deploy to roll back to
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # The same filters deploy-pages applies before it rolls back; its provenance
+        # check still decides on the day.
+        run: |
+          gh api "repos/$REPO/deployments?environment=verified&per_page=30" \
+            --jq '[.[] | select(.creator.login == "github-actions[bot]")
+                   | {id, ref, payload: (.payload | if type == "string" then (fromjson? // {}) else . end)}]' > deployments.json
+          jq -c '.[]' deployments.json | while IFS= read -r d; do
+            id="$(jq -r .id <<< "$d")"
+            ref="$(jq -r .ref <<< "$d")"
+            statuses="$(gh api "repos/$REPO/deployments/$id/statuses?per_page=1" --jq '[.[].state]')"
+            on_default=false
+            if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+              cmp="$(gh api "repos/$REPO/compare/$DEFAULT_BRANCH...$ref" --jq .status 2>/dev/null || true)"
+              if [ "$cmp" = behind ] || [ "$cmp" = identical ]; then on_default=true; fi
+            fi
+            jq -c --argjson s "$statuses" --argjson b "$on_default" '. + {statuses: $s, on_default_branch: $b}' <<< "$d"
+          done | jq -s . > records.json
+          prefix="ghcr.io/$(tr '[:upper:]' '[:lower:]' <<< "$REPO")/"
+          if ! node scripts/last-verified.mjs --image-prefix "$prefix" < records.json; then
+            echo "::error::no verified deploy yet: run the demo pipeline first"
+            exit 1
+          fi
+
+  image:
+    needs: precheck
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/image.yml@v1
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    with:
+      context: demo
+      name: demo
+      build-args: COMMIT=drill-wrong-commit
+      push: true
+
+  deploy:
+    needs: image
+    uses: samuel-nnadi/golden-path-ci/.github/workflows/deploy-pages.yml@v1.0.0
+    concurrency:
+      group: golden-path-pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      deployments: write
+      packages: read
+      attestations: read
+    with:
+      image: ${{ needs.image.outputs.image }}
+      commit: ${{ github.sha }}
+      url: https://samuel-nnadi.github.io/golden-path-ci
+      timeout-minutes: 3
+      fail-on-rollback: false
+
+  assert:
+    needs: [precheck, deploy]
+    if: ${{ !cancelled() && needs.precheck.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: The bad build was caught and rolled back
+        env:
+          RESULT: ${{ needs.deploy.outputs.result }}
+        run: node scripts/drill-assert.mjs --result "$RESULT"
