@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>golden-path-ci demo</title>
+    <link rel="stylesheet" href="style.css">
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>golden-path-ci demo</h1>
+      <p class="commit">This page was built from commit <code id="commit">…</code>.</p>
+      <p>
+        This small site exists to be shipped. Every change to it takes the same path:
+        lint and tests, a secret scan and dependency scans, an image built and scanned
+        before anything is published, then a deploy that is only called done once the
+        live site reports the new commit three reads in a row and its assets load.
+      </p>
+      <p>
+        If that check fails, the pipeline puts back the last version that passed it,
+        and checks that one the same way. A monthly drill proves the rollback still works.
+      </p>
+      <p>
+        The workflows that do this are reusable: another repository calls them with a few
+        lines of YAML and gets the same path.
+      </p>
+    </main>
+  </body>
+</html>

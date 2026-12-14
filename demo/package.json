@@ -1,0 +1,16 @@
+{
+  "name": "golden-path-demo",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The demo site the golden-path workflows check, build and deploy.",
+  "scripts": {
+    "lint": "eslint .",
+    "test": "node --test",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0"
+  }
+}
