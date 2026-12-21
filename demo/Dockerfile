@@ -13,7 +13,7 @@ RUN printf '{"commit":"%s"}\n' "$COMMIT" > dist/version.json
 # Serve from plain Alpine with Alpine's own nginx package. apk upgrade pulls in every
 # security fix released since the pinned base was built, so the image scan only
 # fails on problems that have no fix yet.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 LABEL org.opencontainers.image.source=https://github.com/samuel-nnadi/golden-path-ci
 RUN apk upgrade --no-cache && apk add --no-cache nginx
 COPY nginx.conf /etc/nginx/nginx.conf
